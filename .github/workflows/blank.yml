@@ -1,4 +1,4 @@
-name: Decompile + Patch + Sanitize (Safe)
+name: Decompile + Patch + Sanitize (Final Safe)
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ on:
         default: "Celeste.exe"
         type: string
       apply_steam_patches:
-        description: "Aplicar remove-steam patches?"
+        description: "Aplicar patches de remoção do Steam?"
         required: false
         default: true
         type: boolean
@@ -31,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup .NET (runtime moderno)
+      - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
@@ -41,7 +41,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git zip
 
-      - name: Install ilspycmd (runtime-safe)
+      - name: Install ilspycmd (safe)
         run: |
           dotnet tool install --global ilspycmd
           echo "$HOME/.dotnet/tools" >> $GITHUB_PATH
@@ -85,8 +85,6 @@ jobs:
             [ -f "../patches/crash-fixes.patch" ] && git apply --unsafe-paths "../patches/crash-fixes.patch"
           fi
 
-      # === AQUI ESTÁ A "SEGURANÇA EXTRA" QUE NO celeste-ios
-      # === JÁ EXISTE POR HISTÓRICO DE REFATORAÇÃO
       - name: Sanitize ILSpy invalid ref artifacts
         run: |
           set -e
@@ -101,12 +99,14 @@ jobs:
             sed -i \
               -e 's/((Vector2)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
               -e 's/((Vector3)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
+              -e 's/((Quaternion)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
               -e 's/((Color)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
               -e 's/((Rectangle)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
               -e 's/((KeyboardState)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
               -e 's/((MouseState)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
               -e 's/ref Vector2 \([A-Za-z0-9_]*\) = ref /Vector2 \1 = /g' \
               -e 's/ref Vector3 \([A-Za-z0-9_]*\) = ref /Vector3 \1 = /g' \
+              -e 's/ref Quaternion \([A-Za-z0-9_]*\) = ref /Quaternion \1 = /g' \
               "$file"
           done
 
