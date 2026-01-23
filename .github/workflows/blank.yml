@@ -1,31 +1,26 @@
-name: Decompilar EXE do Repo + Aplicar Patches + Zip
+name: Decompile Celeste EXE + Apply Patches + Zip
 
 on:
   workflow_dispatch:
     inputs:
       exe_path:
-        description: "Caminho do Celeste.exe dentro do repo"
+        description: "Caminho do Celeste.exe dentro do repositório"
         required: false
         default: "Celeste.exe"
         type: string
-      refs_dir:
-        description: "Diretório com DLLs de referência (se vazio, usa a pasta do exe)"
-        required: false
-        default: ""
-        type: string
       apply_steam_patches:
-        description: "Aplicar remove-steam.patch e remove-steam2.patch?"
+        description: "Aplicar patches de remoção do Steam?"
         required: false
         default: true
         type: boolean
       apply_crash_fixes:
-        description: "Aplicar crash-fixes.patch?"
+        description: "Aplicar patches de crash/guards?"
         required: false
         default: true
         type: boolean
 
 jobs:
-  decompile_patch_zip:
+  decompile_patch:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup .NET
+      - name: Setup .NET (runtime moderno)
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
@@ -46,44 +41,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git zip
 
-      - name: Instalar ilspycmd
+      - name: Instalar ilspycmd (versão compatível)
         run: |
-          dotnet tool install --global ilspycmd --version 8.0.0.7246-preview3
+          dotnet tool install --global ilspycmd
           echo "$HOME/.dotnet/tools" >> $GITHUB_PATH
           ilspycmd --help >/dev/null
 
-      - name: Validar EXE e definir diretório de referências
-        id: prep
+      - name: Validar Celeste.exe
         run: |
           set -e
-
-          EXE_PATH="${{ inputs.exe_path }}"
-          if [ ! -f "$EXE_PATH" ]; then
-            echo "EXE não encontrado em: $EXE_PATH"
-            echo "Listando raiz do repo:"
-            ls -la | head -n 200
+          if [ ! -f "${{ inputs.exe_path }}" ]; then
+            echo "Celeste.exe não encontrado em: ${{ inputs.exe_path }}"
+            echo "Arquivos na raiz:"
+            ls -la
             exit 1
           fi
-
-          EXE_DIR="$(dirname "$EXE_PATH")"
-
-          # Se refs_dir foi fornecido, usa ele; se não, usa a pasta do EXE
-          if [ -n "${{ inputs.refs_dir }}" ]; then
-            REF_DIR="${{ inputs.refs_dir }}"
-          else
-            REF_DIR="$EXE_DIR"
-          fi
-
-          if [ ! -d "$REF_DIR" ]; then
-            echo "Diretório de referências não existe: $REF_DIR"
-            exit 1
-          fi
-
-          echo "EXE_PATH=$EXE_PATH" >> $GITHUB_OUTPUT
-          echo "REF_DIR=$REF_DIR" >> $GITHUB_OUTPUT
-
-          echo "OK: EXE = $EXE_PATH"
-          echo "OK: REF_DIR = $REF_DIR"
+          echo "OK: EXE encontrado."
 
       - name: Decompilar -> _decomp
         run: |
@@ -91,38 +64,46 @@ jobs:
           rm -rf _decomp
           mkdir -p _decomp
 
-          ilspycmd -o "_decomp" -p -d -r "${{ steps.prep.outputs.REF_DIR }}" "${{ steps.prep.outputs.EXE_PATH }}"
+          # Usa a própria pasta do EXE como diretório de referências
+          EXE_DIR="$(dirname "${{ inputs.exe_path }}")"
+
+          ilspycmd \
+            -o "_decomp" \
+            -p \
+            -d \
+            -r "$EXE_DIR" \
+            "${{ inputs.exe_path }}"
 
           echo "OK: decompilação concluída."
-          ls -la _decomp | head -n 100
+          ls -la _decomp | head -n 50
 
-      - name: Aplicar patches (Steam + Crash fixes)
+      - name: Aplicar patches úteis
         run: |
           set -e
           cd _decomp
 
           if [ "${{ inputs.apply_steam_patches }}" = "true" ]; then
             if [ -f "../patches/remove-steam.patch" ]; then
-              echo "Aplicando patches/remove-steam.patch"
+              echo "Aplicando remove-steam.patch"
               git apply --unsafe-paths "../patches/remove-steam.patch"
             else
-              echo "WARN: patches/remove-steam.patch não encontrado (pulando)."
+              echo "remove-steam.patch não encontrado (pulando)"
             fi
 
             if [ -f "../patches/remove-steam2.patch" ]; then
-              echo "Aplicando patches/remove-steam2.patch"
+              echo "Aplicando remove-steam2.patch"
               git apply --unsafe-paths "../patches/remove-steam2.patch"
             else
-              echo "WARN: patches/remove-steam2.patch não encontrado (pulando)."
+              echo "remove-steam2.patch não encontrado (pulando)"
             fi
           fi
 
           if [ "${{ inputs.apply_crash_fixes }}" = "true" ]; then
             if [ -f "../patches/crash-fixes.patch" ]; then
-              echo "Aplicando patches/crash-fixes.patch"
+              echo "Aplicando crash-fixes.patch"
               git apply --unsafe-paths "../patches/crash-fixes.patch"
             else
-              echo "WARN: patches/crash-fixes.patch não encontrado (pulando)."
+              echo "crash-fixes.patch não encontrado (pulando)"
             fi
           fi
 
@@ -135,9 +116,9 @@ jobs:
           (cd _decomp && zip -r -q ../decomp_patched.zip .)
           ls -lh decomp_patched.zip
 
-      - name: Upload artifact (ZIP)
+      - name: Upload artifact (ZIP final)
         uses: actions/upload-artifact@v4
         with:
-          name: decomp-patched-zip
+          name: celeste-decomp-patched
           path: decomp_patched.zip
-          if-no-files-found: 1
+          if-no-files-found: error
