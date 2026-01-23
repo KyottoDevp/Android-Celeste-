@@ -1,4 +1,4 @@
-name: Decompile Celeste EXE + Apply Patches + Zip
+name: Decompile + Patch + Sanitize (Safe)
 
 on:
   workflow_dispatch:
@@ -9,24 +9,24 @@ on:
         default: "Celeste.exe"
         type: string
       apply_steam_patches:
-        description: "Aplicar patches de remoção do Steam?"
+        description: "Aplicar remove-steam patches?"
         required: false
         default: true
         type: boolean
       apply_crash_fixes:
-        description: "Aplicar patches de crash/guards?"
+        description: "Aplicar crash-fixes.patch?"
         required: false
         default: true
         type: boolean
 
 jobs:
-  decompile_patch:
+  decompile_patch_sanitize:
     runs-on: ubuntu-latest
     permissions:
       contents: read
 
     steps:
-      - name: Checkout do repositório
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -36,35 +36,32 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Dependências do sistema
+      - name: System dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y git zip
 
-      - name: Instalar ilspycmd (versão compatível)
+      - name: Install ilspycmd (runtime-safe)
         run: |
           dotnet tool install --global ilspycmd
           echo "$HOME/.dotnet/tools" >> $GITHUB_PATH
           ilspycmd --help >/dev/null
 
-      - name: Validar Celeste.exe
+      - name: Validate Celeste.exe
         run: |
           set -e
           if [ ! -f "${{ inputs.exe_path }}" ]; then
-            echo "Celeste.exe não encontrado em: ${{ inputs.exe_path }}"
-            echo "Arquivos na raiz:"
+            echo "ERROR: Celeste.exe not found at ${{ inputs.exe_path }}"
             ls -la
             exit 1
           fi
-          echo "OK: EXE encontrado."
 
-      - name: Decompilar -> _decomp
+      - name: Decompile EXE
         run: |
           set -e
           rm -rf _decomp
           mkdir -p _decomp
 
-          # Usa a própria pasta do EXE como diretório de referências
           EXE_DIR="$(dirname "${{ inputs.exe_path }}")"
 
           ilspycmd \
@@ -74,49 +71,61 @@ jobs:
             -r "$EXE_DIR" \
             "${{ inputs.exe_path }}"
 
-          echo "OK: decompilação concluída."
-          ls -la _decomp | head -n 50
-
-      - name: Aplicar patches úteis
+      - name: Apply patches
         run: |
           set -e
           cd _decomp
 
           if [ "${{ inputs.apply_steam_patches }}" = "true" ]; then
-            if [ -f "../patches/remove-steam.patch" ]; then
-              echo "Aplicando remove-steam.patch"
-              git apply --unsafe-paths "../patches/remove-steam.patch"
-            else
-              echo "remove-steam.patch não encontrado (pulando)"
-            fi
-
-            if [ -f "../patches/remove-steam2.patch" ]; then
-              echo "Aplicando remove-steam2.patch"
-              git apply --unsafe-paths "../patches/remove-steam2.patch"
-            else
-              echo "remove-steam2.patch não encontrado (pulando)"
-            fi
+            [ -f "../patches/remove-steam.patch" ] && git apply --unsafe-paths "../patches/remove-steam.patch"
+            [ -f "../patches/remove-steam2.patch" ] && git apply --unsafe-paths "../patches/remove-steam2.patch"
           fi
 
           if [ "${{ inputs.apply_crash_fixes }}" = "true" ]; then
-            if [ -f "../patches/crash-fixes.patch" ]; then
-              echo "Aplicando crash-fixes.patch"
-              git apply --unsafe-paths "../patches/crash-fixes.patch"
-            else
-              echo "crash-fixes.patch não encontrado (pulando)"
-            fi
+            [ -f "../patches/crash-fixes.patch" ] && git apply --unsafe-paths "../patches/crash-fixes.patch"
           fi
 
-          echo "OK: patches aplicados."
-
-      - name: Gerar ZIP do decompilado patchado
+      # === AQUI ESTÁ A "SEGURANÇA EXTRA" QUE NO celeste-ios
+      # === JÁ EXISTE POR HISTÓRICO DE REFATORAÇÃO
+      - name: Sanitize ILSpy invalid ref artifacts
         run: |
           set -e
+          ROOT="_decomp/Celeste"
+
+          if [ ! -d "$ROOT" ]; then
+            echo "ERROR: Celeste source folder not found"
+            exit 1
+          fi
+
+          find "$ROOT" -type f -name "*.cs" | while read file; do
+            sed -i \
+              -e 's/((Vector2)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
+              -e 's/((Vector3)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
+              -e 's/((Color)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
+              -e 's/((Rectangle)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
+              -e 's/((KeyboardState)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
+              -e 's/((MouseState)(ref \([A-Za-z0-9_.]*\)))/\1/g' \
+              -e 's/ref Vector2 \([A-Za-z0-9_]*\) = ref /Vector2 \1 = /g' \
+              -e 's/ref Vector3 \([A-Za-z0-9_]*\) = ref /Vector3 \1 = /g' \
+              "$file"
+          done
+
+      - name: Verify no invalid ref remains
+        run: |
+          set -e
+          ROOT="_decomp/Celeste"
+
+          if grep -RIn --include="*.cs" -E "ref[[:space:]]+[A-Za-z0-9_]+\." "$ROOT"; then
+            echo "ERROR: Invalid ref artifacts still present"
+            exit 1
+          fi
+
+      - name: Create ZIP artifact
+        run: |
           rm -f decomp_patched.zip
           (cd _decomp && zip -r -q ../decomp_patched.zip .)
-          ls -lh decomp_patched.zip
 
-      - name: Upload artifact (ZIP final)
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: celeste-decomp-patched
